@@ -102,6 +102,21 @@ select { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); ba
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin: 12px 0; }
 .note { color: var(--muted); font-size: .8rem; margin-top: 24px; }
 details summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
+.mystats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.mystats div { background: var(--bg); border-radius: 10px; padding: 8px 10px; min-width: 0; }
+.mystats b { display: block; font-size: 1.25rem; color: var(--accent); }
+.mystats .muted { font-size: .75rem; }
+@media (max-width: 420px) { .mystats { grid-template-columns: 1fr 1fr; } .mystats div:last-child { grid-column: 1 / -1; } }
+.addbox { background: var(--bg); border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+.addbox[hidden], #qrBox[hidden] { display: none; }
+.addbox input, .addbox textarea { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--text); }
+.addbox textarea { width: 100%; resize: vertical; }
+#qrBox { margin-bottom: 12px; }
+#qrVideo { width: 100%; max-height: 50vh; border-radius: 10px; background: #000; object-fit: cover; }
+.buy { display: inline-flex; align-items: center; gap: 4px; font-size: .8rem; color: var(--muted); cursor: pointer; margin-left: auto; }
+.buy input { accent-color: var(--accent); }
+.myhead .buy + .del { margin-left: 0; }
+.mybox.skip { opacity: .6; }
 </style>
 </head>
 <body>
@@ -145,6 +160,30 @@ details summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
 
   <section class="card">
     <h2>내 번호</h2>
+    <div id="stats"></div>
+    <div class="acts" style="margin:0 0 12px">
+      <button class="btn ghost sm" id="addBtn">번호 직접 입력</button>
+      <button class="btn ghost sm" id="qrBtn">용지 QR 찍기</button>
+    </div>
+    <div id="qrBox" hidden>
+      <video id="qrVideo" playsinline muted></video>
+      <div class="row" style="margin-top:6px">
+        <span class="muted" id="qrMsg">용지의 QR 코드를 화면에 맞춰 주세요.</span>
+        <button class="btn ghost sm" id="qrStop" style="margin-left:auto">그만</button>
+      </div>
+    </div>
+    <div class="addbox" id="addBox" hidden>
+      <div class="row" style="margin-bottom:8px">
+        <span class="muted">회차</span>
+        <input id="addEp" type="number" inputmode="numeric" style="width:96px" aria-label="회차">
+      </div>
+      <textarea id="addText" rows="5" aria-label="번호" placeholder="한 줄에 한 게임씩 번호 6개&#10;예) 3 11 19 27 35 42&#10;용지 QR 주소(dhlottery…)를 붙여 넣어도 돼요"></textarea>
+      <p class="muted" id="addMsg" style="margin:4px 0 0"></p>
+      <div class="acts">
+        <button class="btn sm" id="addOk">등록</button>
+        <button class="btn ghost sm" id="addCancel">닫기</button>
+      </div>
+    </div>
     <div id="mine"></div>
   </section>
 
@@ -356,11 +395,15 @@ function ddayOf(e, now = Date.now()) {
   const d = kstDay(t) - kstDay(now);
   return { done: false, d, label: d === 0 ? 'D-DAY' : `D-${d}` };
 }
+function upcomingEp(now = Date.now()) {
+  let e = D[D.length - 1].e + 1;
+  while (drawTime(e) <= now) e++;
+  return e;
+}
 function renderDday() {
   const last = D[D.length - 1];
   const now = Date.now();
-  let e = last.e + 1;
-  while (drawTime(e) <= now) e++;
+  const e = upcomingEp(now);
   const t = drawTime(e), dd = ddayOf(e, now);
   const k = new Date(t + KST);
   const when = `${k.getUTCMonth() + 1}.${k.getUTCDate()}(토) 20:35`;
@@ -370,7 +413,7 @@ function renderDday() {
     html += left > 0 ? ` · 판매 마감 20:00 (${Math.floor(left / 3600e3)}시간 ${Math.floor(left % 3600e3 / 60e3)}분 남음)` : ' · 판매 마감됨';
   }
   html += '</span>';
-  if (e > last.e + 1) html += `<span class="muted">${last.e + 1}회${e > last.e + 2 ? ` ~ ${e - 1}회` : ''} 결과는 반영 대기 중 (매주 일요일 오전 갱신)</span>`;
+  if (e > last.e + 1) html += `<span class="muted">${last.e + 1}회${e > last.e + 2 ? ` ~ ${e - 1}회` : ''} 결과는 반영 대기 중 (토요일 밤 갱신)</span>`;
   $('dday').innerHTML = html;
   $('dday').hidden = false;
 }
@@ -386,39 +429,186 @@ function prizeOf(game, draw) {
   if (hit === 5) return game.includes(draw.b) ? '2등' : '3등';
   return hit === 4 ? '4등' : hit === 3 ? '5등' : '';
 }
+const lbl = i => String.fromCharCode(65 + i); // A, B, C …
+// 한 게임이 3개 이상 맞을 확률 (5등 이상) = 194,130 / 8,145,060
+const P_WIN = 194130 / 8145060;
+const FIXED_PRIZE = { '5등': 5000, '4등': 50000 };
+const won = n => n.toLocaleString('ko-KR') + '원';
+
+// 누적 성적표: '구매' 체크된 번호 중 추첨이 끝난 회차만
+function renderStats(list) {
+  const done = list.filter(m => m.bought !== false && byEp.has(m.e));
+  if (!done.length) { $('stats').innerHTML = ''; return; }
+  let games = 0, money = 0;
+  const cnt = {}, weeks = new Set(), winWeeks = new Set();
+  for (const m of done) {
+    const draw = byEp.get(m.e);
+    weeks.add(m.e);
+    for (const g of m.games) {
+      games++;
+      const pz = prizeOf(g, draw);
+      if (!pz) continue;
+      cnt[pz] = (cnt[pz] || 0) + 1;
+      money += FIXED_PRIZE[pz] || 0;
+      winWeeks.add(m.e);
+    }
+  }
+  const wins = Object.values(cnt).reduce((a, b) => a + b, 0);
+  const spent = games * 1000;
+  const big = ['1등', '2등', '3등'].filter(k => cnt[k]).map(k => `${k} ${cnt[k]}`);
+  const detail = [...big, `4등 ${cnt['4등'] || 0}`, `5등 ${cnt['5등'] || 0}`].join(' · ');
+  const lastWin = winWeeks.size ? Math.max(...winWeeks) : null;
+  const ago = lastWin === null ? '' : D[D.length - 1].e - lastWin;
+  $('stats').innerHTML = `<div class="mystats">
+    <div><span class="muted">당첨 게임</span><b>${wins}번</b><span class="muted">${detail}<br>운이 평균이면 ${(games * P_WIN).toFixed(1)}번</span></div>
+    <div><span class="muted">회수율</span><b>${Math.round(money / spent * 100)}%</b><span class="muted">${won(money)} / ${won(spent)}${big.length ? '<br>1~3등 금액 빼고' : ''}</span></div>
+    <div><span class="muted">당첨된 주</span><b>${winWeeks.size} / ${weeks.size}주</b><span class="muted">${lastWin === null ? '아직 없음' : `마지막 ${lastWin}회 (${ago ? ago + '주 전' : '지난 회차'})`}</span></div>
+  </div>`;
+}
 function renderMine() {
   const list = loadMine();
+  renderStats(list);
   if (!list.length) {
-    $('mine').innerHTML = '<p class="muted">번호를 뽑은 뒤 ‘내 번호에 저장’을 누르면 여기에 모이고, 추첨이 끝나면 맞은 개수와 등수를 보여 줍니다. (이 기기에만 저장)</p>';
+    $('mine').innerHTML = '<p class="muted">번호를 뽑아 ‘내 번호에 저장’하거나, 산 번호를 직접 입력·QR로 등록하면 여기에 모이고, 추첨이 끝나면 맞은 개수와 등수를 보여 줍니다. (이 기기에만 저장)</p>';
     return;
   }
   $('mine').innerHTML = list.slice().reverse().map(m => {
     const draw = byEp.get(m.e);
     const rows = m.games.map((g, i) => {
-      if (!draw) return `<div class="game"><span class="lbl">${'ABCDEFG'[i]}</span><span class="balls">${balls(g, true)}</span></div>`;
+      if (!draw) return `<div class="game"><span class="lbl">${lbl(i)}</span><span class="balls">${balls(g, true)}</span></div>`;
       const hit = g.filter(x => draw.n.includes(x)).length;
       const pz = prizeOf(g, draw);
-      return `<div class="game"><span class="lbl">${'ABCDEFG'[i]}</span><span class="balls">${g.map(x => `<span class="ball sm ${colorOf(x)}${draw.n.includes(x) ? '' : ' miss'}">${x}</span>`).join('')}</span>
+      return `<div class="game"><span class="lbl">${lbl(i)}</span><span class="balls">${g.map(x => `<span class="ball sm ${colorOf(x)}${draw.n.includes(x) ? '' : ' miss'}">${x}</span>`).join('')}</span>
         <span class="muted">${hit}개${pz ? ` · <span class="prize">${pz}</span>` : ''}</span></div>`;
     }).join('');
     const dd = draw ? null : ddayOf(m.e);
     const head = draw ? `<span class="muted">${fmtDate(draw.d)} 추첨</span>`
       : `<span class="muted">${dd.done ? '추첨 끝 · 결과 반영 대기' : `추첨 ${dd.label}`}</span>`;
     const drawRow = draw ? `<div class="balls" style="margin-bottom:4px"><span class="muted" style="margin-right:4px">당첨</span>${balls(draw.n, true)}<span class="plus">+</span>${ball(draw.b, true)}</div>` : '';
-    return `<div class="mybox"><div class="myhead"><b>${m.e}회</b>${head}<button class="del" data-id="${m.id}" aria-label="${m.e}회 저장 번호 삭제">삭제</button></div>
-      ${drawRow}${rows}<p class="muted" style="margin:4px 0 0">${m.algo}</p></div>`;
+    const bought = m.bought !== false;
+    return `<div class="mybox${bought ? '' : ' skip'}"><div class="myhead"><b>${m.e}회</b>${head}
+      <label class="buy"><input type="checkbox" data-buy="${m.id}"${bought ? ' checked' : ''}> 구매</label>
+      <button class="del" data-id="${m.id}" aria-label="${m.e}회 저장 번호 삭제">삭제</button></div>
+      ${drawRow}${rows}<p class="muted" style="margin:4px 0 0">${m.algo}${bought ? '' : ' · 안 산 번호라 성적표에서 빠짐'}</p></div>`;
   }).join('');
+}
+// 저장 공통: 같은 회차·같은 번호면 다시 저장하지 않음
+function addMine(e, games, algo) {
+  const list = loadMine();
+  const key = JSON.stringify(games);
+  if (list.some(m => m.e === e && JSON.stringify(m.games) === key)) { toast('이미 저장한 번호예요'); return false; }
+  list.push({ id: Date.now().toString(36), e, games, algo, bought: true });
+  if (!storeMine(list)) { toast('저장할 수 없어요 (브라우저 저장소 막힘)'); return false; }
+  renderMine();
+  toast(`${e}회 번호 ${games.length}게임을 저장했어요`);
+  return true;
 }
 function saveGames() {
   if (!state.games) return;
-  const list = loadMine();
-  const e = D[state.baseIdx].e + 1;
-  const key = JSON.stringify(state.games);
-  if (list.some(m => m.e === e && JSON.stringify(m.games) === key)) return toast('이미 저장한 번호예요');
-  list.push({ id: Date.now().toString(36), e, games: state.games, algo: state.best.cand.name });
-  if (!storeMine(list)) return toast('저장할 수 없어요 (브라우저 저장소 막힘)');
-  renderMine();
-  toast(`${e}회 번호를 저장했어요`);
+  addMine(D[state.baseIdx].e + 1, state.games, state.best.cand.name);
+}
+
+// ── 산 번호 등록: 직접 입력 또는 용지 QR ──
+// 용지 QR 주소 예: …dhlottery.co.kr/?v=1253m010203040506q071119273542…  (회차 + 게임마다 글자 1개 + 두 자리 번호 6개)
+const validGame = g => g.length === 6 && new Set(g).size === 6 && g.every(x => x >= 1 && x <= 45);
+function parseTicket(text) {
+  const m = text.match(/[?&]v=(\d{1,4})((?:[a-z]\d{12})+)/i);
+  if (m) {
+    const games = m[2].match(/[a-z]\d{12}/gi).map(s => s.slice(1).match(/\d\d/g).map(Number)).filter(validGame);
+    return { e: +m[1], games: games.map(g => g.sort((a, b) => a - b)), bad: [], qr: true };
+  }
+  const games = [], bad = [];
+  text.split(/\r?\n/).forEach((line, i) => {
+    const ns = (line.match(/\d+/g) || []).map(Number);
+    if (!ns.length) return;
+    if (validGame(ns)) games.push(ns.sort((a, b) => a - b)); else bad.push(i + 1);
+  });
+  return { games, bad, qr: false };
+}
+function openAdd(e, text = '', msg = '') {
+  $('addBox').hidden = false;
+  $('addEp').value = e;
+  $('addText').value = text;
+  $('addMsg').textContent = msg;
+  if (!text) $('addText').focus();
+}
+function submitAdd() {
+  const r = parseTicket($('addText').value);
+  if (r.qr) { $('addEp').value = r.e; $('addText').value = r.games.map(g => g.join(' ')).join('\n'); }
+  const e = +$('addEp').value;
+  if (!(e >= 1 && e <= upcomingEp() + 1)) return $('addMsg').textContent = '회차를 확인해 주세요.';
+  if (r.bad.length) return $('addMsg').textContent = `${r.bad.join(', ')}번째 줄을 확인해 주세요. (1~45 사이 서로 다른 번호 6개)`;
+  if (!r.games.length) return $('addMsg').textContent = '번호를 입력해 주세요.';
+  if (addMine(e, r.games, r.qr ? '용지 QR로 등록' : '직접 입력')) $('addBox').hidden = true;
+}
+
+let qr = null; // { stream, timer }
+function loadScript(src) {
+  return new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = no; document.head.appendChild(s); });
+}
+async function makeDetector() {
+  if ('BarcodeDetector' in window) {
+    try {
+      if ((await BarcodeDetector.getSupportedFormats()).includes('qr_code')) {
+        const bd = new BarcodeDetector({ formats: ['qr_code'] });
+        return async v => { const r = await bd.detect(v); return r[0] && r[0].rawValue; };
+      }
+    } catch (e) {}
+  }
+  if (!window.jsQR) await loadScript('https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js');
+  const cv = document.createElement('canvas'), cx = cv.getContext('2d', { willReadFrequently: true });
+  return v => {
+    const s = Math.min(1, 800 / Math.max(v.videoWidth, v.videoHeight)); // 큰 화면은 줄여서 빠르게
+    cv.width = Math.round(v.videoWidth * s); cv.height = Math.round(v.videoHeight * s);
+    if (!cv.width) return null;
+    cx.drawImage(v, 0, 0, cv.width, cv.height);
+    const img = cx.getImageData(0, 0, cv.width, cv.height);
+    const r = jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' });
+    return r && r.data;
+  };
+}
+async function startQr() {
+  if (qr) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return toast('이 브라우저에선 카메라를 쓸 수 없어요. 직접 입력을 써 주세요');
+  $('addBox').hidden = true;
+  let detect, stream;
+  try {
+    detect = await makeDetector();
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+  } catch (e) {
+    return toast(e && e.name === 'NotAllowedError' ? '카메라 권한이 필요해요' : 'QR 읽기를 시작할 수 없어요. 직접 입력을 써 주세요');
+  }
+  const v = $('qrVideo');
+  v.srcObject = stream;
+  await v.play().catch(() => {});
+  $('qrBox').hidden = false;
+  $('qrMsg').textContent = '용지의 QR 코드를 화면에 맞춰 주세요.';
+  qr = { stream, timer: null };
+  const tick = async () => {
+    if (!qr) return;
+    let text = null;
+    try { text = await detect(v); } catch (e) {}
+    if (!qr) return;
+    if (text) {
+      const r = parseTicket(text);
+      if (r.qr && r.games.length) {
+        stopQr();
+        openAdd(r.e, r.games.map(g => g.join(' ')).join('\n'), `QR에서 ${r.e}회 ${r.games.length}게임을 읽었어요. 확인하고 ‘등록’을 눌러 주세요.`);
+        return;
+      }
+      $('qrMsg').textContent = '로또 용지 QR이 아니에요. 다시 맞춰 주세요.';
+    }
+    qr.timer = setTimeout(tick, 250);
+  };
+  tick();
+}
+function stopQr() {
+  if (!qr) return;
+  clearTimeout(qr.timer);
+  qr.stream.getTracks().forEach(t => t.stop());
+  $('qrVideo').srcObject = null;
+  $('qrBox').hidden = true;
+  qr = null;
 }
 async function shareGames() {
   if (!state.games) return;
@@ -512,6 +702,17 @@ function init() {
     storeMine(loadMine().filter(m => m.id !== id));
     renderMine();
   });
+  $('mine').addEventListener('change', e => {
+    const id = e.target.dataset && e.target.dataset.buy;
+    if (!id) return;
+    storeMine(loadMine().map(m => m.id === id ? { ...m, bought: e.target.checked } : m));
+    renderMine();
+  });
+  $('addBtn').addEventListener('click', () => { stopQr(); openAdd(upcomingEp()); });
+  $('addOk').addEventListener('click', submitAdd);
+  $('addCancel').addEventListener('click', () => { $('addBox').hidden = true; });
+  $('qrBtn').addEventListener('click', startQr);
+  $('qrStop').addEventListener('click', stopQr);
   render();
   renderMine();
   renderDday();

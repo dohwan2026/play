@@ -28,7 +28,8 @@ if os.path.exists(out):
                 d[f"tm{i}WnNo"] = int(r[f"번호{i}"])
             draws[d["ltEpsd"]] = d
 before = len(draws)
-epsd = max(draws) + 1 if draws else 1
+# 마지막 회차도 다시 받는다: 추첨 직후엔 당첨금이 덜 채워져 있을 수 있어서
+epsd = max(draws) if draws else 1
 while True:
     lst = fetch(epsd)
     new = [d for d in lst if d["ltEpsd"] not in draws]
