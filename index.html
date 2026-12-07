@@ -158,9 +158,11 @@ details summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
     </div>
     <div id="games"><p class="muted">게임 수를 고르고 ‘번호 뽑기’를 누르세요.</p></div>
     <div class="acts" id="gameActs" hidden>
+      <button class="btn sm" id="buyBtn">구매하러 가기</button>
       <button class="btn ghost sm" id="saveBtn">내 번호에 저장</button>
       <button class="btn ghost sm" id="shareBtn">복사·공유</button>
     </div>
+    <p class="muted" id="buyNote" style="margin:8px 0 0" hidden></p>
   </section>
 
   <section class="card">
@@ -417,6 +419,54 @@ function generate() {
   $('games').innerHTML = html.join('');
   $('gameActs').hidden = false;
   $('saveBtn').hidden = !!nextReal; // 이미 추첨된 회차는 저장할 필요 없음
+  // 구매하러 가기: 지금 살 수 있는 회차의 번호일 때만
+  const canBuy = !nextReal && D[state.baseIdx].e + 1 === upcomingEp();
+  $('buyBtn').hidden = !canBuy;
+  $('buyNote').hidden = !canBuy;
+  if (canBuy) {
+    const w = mobileWindow();
+    $('buyNote').innerHTML = (w.open ? `모바일 구매 가능 · ${w.text}` : `<b>${w.text}</b>`) +
+      `<br>번호를 복사하고 동행복권 구매 화면을 엽니다. 번호는 자동으로 안 들어가서 직접 골라야 해요.` +
+      (state.count > ONLINE_MAX ? `<br>온라인은 회차당 ${ONLINE_MAX}게임(5,000원)까지라 A~${lbl(ONLINE_MAX - 1)}만 복사해요. 나머지는 판매점에서.` : '');
+  }
+}
+
+// ── 온라인(모바일) 구매 ──
+// 동행복권 모바일 사이트의 ‘바로구매’가 여는 주소. 토·일요일엔 사이트가 모바일 구매를 막음
+const BUY_URL = 'https://ol.dhlottery.co.kr/olotto/game_mobile/game645.do';
+const ONLINE_MAX = 5; // 회차당 1인 5,000원 (PC·모바일 합산)
+// 모바일 구매 시간: 월 06:00 ~ 금 24:00 (한국 시간), 매일 00~06시는 판매 안 함
+function mobileWindow(now = Date.now()) {
+  const k = new Date(now + KST);
+  const wd = k.getUTCDay(), h = k.getUTCHours();
+  if (wd === 6) return { open: false, text: '토요일엔 모바일 구매가 안 돼요 · PC나 판매점은 20:00까지' };
+  if (wd === 0) return { open: false, text: '일요일엔 모바일 구매가 안 돼요 · 월요일 06:00부터' };
+  if (h < 6) return { open: false, text: '모바일 구매는 06:00부터예요' };
+  const end = Date.UTC(k.getUTCFullYear(), k.getUTCMonth(), k.getUTCDate() + (5 - wd) + 1) - KST; // 금요일 24:00
+  const left = end - now, d = Math.floor(left / DAY), hh = Math.floor(left % DAY / 3600e3);
+  const rest = d ? `${d}일 ${hh}시간` : hh ? `${hh}시간` : `${Math.ceil(left / 60e3)}분`;
+  return { open: true, text: `금요일 24:00 마감 (${rest} 남음)` };
+}
+const gamesText = (e, games) => `로또 ${e}회 (흐름 생성기 · ${state.best.cand.name})\n` +
+  games.map((g, i) => `${lbl(i)}  ${g.map(x => String(x).padStart(2, '0')).join(' ')}`).join('\n');
+function goBuy() {
+  if (!state.games) return;
+  const e = D[state.baseIdx].e + 1;
+  const games = state.games.slice(0, ONLINE_MAX);
+  // 클릭 안에서 바로 복사를 시작해야 새 창이 열려도 복사가 됨
+  const copied = navigator.clipboard ? navigator.clipboard.writeText(gamesText(e, games)).then(() => true, () => false) : Promise.resolve(false);
+  window.open(BUY_URL, '_blank', 'noopener');
+  // 내 번호에 ‘구매’로 저장 (이미 있으면 그대로)
+  const list = loadMine(), key = JSON.stringify(games);
+  const saved = list.some(m => m.e === e && JSON.stringify(m.games) === key);
+  if (!saved) {
+    list.push({ id: Date.now().toString(36), e, games, algo: state.best.cand.name, bought: true });
+    storeMine(list);
+    renderMine();
+  }
+  const w = mobileWindow();
+  copied.then(ok => toast(!w.open ? w.text
+    : `${ok ? '번호 복사됨' : '복사 안 됨'} · ${saved ? '이미 저장된 번호' : '내 번호에 저장'} (안 샀으면 구매 체크 해제)`));
 }
 
 // ── 다음 추첨 D-day (한국 시간 기준, 매주 토 20:35 추첨 · 20:00 판매 마감) ──
@@ -453,6 +503,8 @@ function renderDday() {
     html += left > 0 ? ` · 판매 마감 20:00 (${Math.floor(left / 3600e3)}시간 ${Math.floor(left % 3600e3 / 60e3)}분 남음)` : ' · 판매 마감됨';
   }
   html += '</span>';
+  const mw = mobileWindow(now);
+  html += `<span class="muted">${mw.open ? '모바일 구매 ' + mw.text : mw.text}</span>`;
   if (e > last.e + 1) html += `<span class="muted">${last.e + 1}회${e > last.e + 2 ? ` ~ ${e - 1}회` : ''} 결과는 반영 대기 중 (토요일 밤 갱신)</span>`;
   $('dday').innerHTML = html;
   $('dday').hidden = false;
@@ -724,9 +776,7 @@ function stopQr() {
 }
 async function shareGames() {
   if (!state.games) return;
-  const e = D[state.baseIdx].e + 1;
-  const text = `로또 ${e}회 (흐름 생성기 · ${state.best.cand.name})\n` +
-    state.games.map((g, i) => `${lbl(i)}  ${g.map(x => String(x).padStart(2, '0')).join(' ')}`).join('\n');
+  const text = gamesText(D[state.baseIdx].e + 1, state.games);
   if (navigator.share) {
     try { await navigator.share({ text }); return; } catch (err) { if (err.name === 'AbortError') return; }
   }
@@ -807,6 +857,7 @@ function init() {
   });
   $('btBtn').addEventListener('click', backtest);
   $('saveBtn').addEventListener('click', saveGames);
+  $('buyBtn').addEventListener('click', goBuy);
   $('shareBtn').addEventListener('click', shareGames);
   $('mine').addEventListener('click', e => {
     const id = e.target.dataset && e.target.dataset.id;
