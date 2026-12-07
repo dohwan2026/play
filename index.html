@@ -85,6 +85,7 @@ select { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); ba
 .toast.on { opacity: .92; }
 .dday { display: inline-flex; align-items: baseline; gap: 8px; flex-wrap: wrap; background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; margin: -8px 0 20px; font-size: .9rem; }
 .dday b { color: var(--accent); }
+.golink { color: var(--accent); font-weight: 600; text-decoration: none; white-space: nowrap; }
 .chk { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; cursor: pointer; }
 .chk input { width: 18px; height: 18px; accent-color: var(--accent); }
 .shape { font-size: .75rem; color: var(--muted); margin-left: auto; white-space: nowrap; }
@@ -449,13 +450,28 @@ function mobileWindow(now = Date.now()) {
 }
 const gamesText = (e, games) => `로또 ${e}회 (흐름 생성기 · ${state.best.cand.name})\n` +
   games.map((g, i) => `${lbl(i)}  ${g.map(x => String(x).padStart(2, '0')).join(' ')}`).join('\n');
+// 번호 복사 + 구매 화면 열기 (클릭 안에서 바로 복사를 시작해야 새 창이 열려도 복사가 됨)
+function copyAndOpen(e, games, algo) {
+  const text = `로또 ${e}회 (${algo})\n` + games.map((g, i) => `${lbl(i)}  ${g.map(x => String(x).padStart(2, '0')).join(' ')}`).join('\n');
+  const copied = navigator.clipboard ? navigator.clipboard.writeText(text).then(() => true, () => false) : Promise.resolve(false);
+  window.open(BUY_URL, '_blank', 'noopener');
+  return copied;
+}
+// 내 번호에 저장해 둔 번호로 구매하러 가기: 복사 + 구매 체크
+function buyMine(id) {
+  const list = loadMine(), m = list.find(x => x.id === id);
+  if (!m) return;
+  const copied = copyAndOpen(m.e, m.games.slice(0, ONLINE_MAX), m.algo);
+  if (m.bought === false) { m.bought = true; storeMine(list); renderMine(); }
+  const w = mobileWindow();
+  copied.then(ok => toast(!w.open ? w.text
+    : `${ok ? '번호 복사됨' : '복사 안 됨'}${m.games.length > ONLINE_MAX ? ` · 온라인은 A~${lbl(ONLINE_MAX - 1)}만` : ''} (안 샀으면 구매 체크 해제)`));
+}
 function goBuy() {
   if (!state.games) return;
   const e = D[state.baseIdx].e + 1;
   const games = state.games.slice(0, ONLINE_MAX);
-  // 클릭 안에서 바로 복사를 시작해야 새 창이 열려도 복사가 됨
-  const copied = navigator.clipboard ? navigator.clipboard.writeText(gamesText(e, games)).then(() => true, () => false) : Promise.resolve(false);
-  window.open(BUY_URL, '_blank', 'noopener');
+  const copied = copyAndOpen(e, games, `흐름 생성기 · ${state.best.cand.name}`);
   // 내 번호에 ‘구매’로 저장 (이미 있으면 그대로)
   const list = loadMine(), key = JSON.stringify(games);
   const saved = list.some(m => m.e === e && JSON.stringify(m.games) === key);
@@ -505,6 +521,7 @@ function renderDday() {
   html += '</span>';
   const mw = mobileWindow(now);
   html += `<span class="muted">${mw.open ? '모바일 구매 ' + mw.text : mw.text}</span>`;
+  html += `<a class="golink" href="${BUY_URL}" target="_blank" rel="noopener">구매하러 가기 ›</a>`;
   if (e > last.e + 1) html += `<span class="muted">${last.e + 1}회${e > last.e + 2 ? ` ~ ${e - 1}회` : ''} 결과는 반영 대기 중 (토요일 밤 갱신)</span>`;
   $('dday').innerHTML = html;
   $('dday').hidden = false;
@@ -617,10 +634,11 @@ function renderMine() {
       : `<span class="muted">${dd.done ? '추첨 끝 · 결과 반영 대기' : `추첨 ${dd.label}`}</span>`;
     const drawRow = draw ? `<div class="balls" style="margin-bottom:4px"><span class="muted" style="margin-right:4px">당첨</span>${balls(draw.n, true)}<span class="plus">+</span>${ball(draw.b, true)}</div>` : '';
     const bought = m.bought !== false;
+    const buyBtn = !draw && m.e === upcomingEp() ? `<div class="acts" style="margin-top:6px"><button class="btn ghost sm" data-gobuy="${m.id}">구매하러 가기</button></div>` : '';
     return `<div class="mybox${bought ? '' : ' skip'}"><div class="myhead"><b>${m.e}회</b>${head}
       <label class="buy"><input type="checkbox" data-buy="${m.id}"${bought ? ' checked' : ''}> 구매</label>
       <button class="del" data-id="${m.id}" aria-label="${m.e}회 저장 번호 삭제">삭제</button></div>
-      ${drawRow}${rows}<p class="muted" style="margin:4px 0 0">${m.algo}${bought ? '' : ' · 안 산 번호라 성적표에서 빠짐'}</p></div>`;
+      ${drawRow}${rows}<p class="muted" style="margin:4px 0 0">${m.algo}${bought ? '' : ' · 안 산 번호라 성적표에서 빠짐'}</p>${buyBtn}</div>`;
   }).join('');
 }
 // ── 백업 코드: LOTTO1: + base64(JSON) ──
@@ -860,6 +878,7 @@ function init() {
   $('buyBtn').addEventListener('click', goBuy);
   $('shareBtn').addEventListener('click', shareGames);
   $('mine').addEventListener('click', e => {
+    if (e.target.dataset && e.target.dataset.gobuy) return buyMine(e.target.dataset.gobuy);
     const id = e.target.dataset && e.target.dataset.id;
     if (!id || !confirm('이 번호를 삭제할까요?')) return;
     storeMine(loadMine().filter(m => m.id !== id));
